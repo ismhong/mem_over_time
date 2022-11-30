@@ -19,7 +19,13 @@ if not sys.argv[1]:
 skip_process_filename = os.getenv("PROCESS_FILTER", default="")
 skip_process = ''
 
+def resource_path(relative_path):
+    """ Get absolute path to resource, works for dev and for PyInstaller """
+    base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_path, relative_path)
+
 class TraceSource:
+    # _tp = TraceProcessor(file_path=sys.argv[1], config=TraceProcessorConfig(ingest_ftrace_in_raw=True, bin_path=resource_path('trace_processor_shell.gpu')))
     _tp = TraceProcessor(file_path=sys.argv[1], config=TraceProcessorConfig(ingest_ftrace_in_raw=True, bin_path='/home/ism/projects/perfetto/out/linux/trace_processor_shell'))
 
 if os.path.exists(skip_process_filename):
@@ -357,19 +363,35 @@ def plotOOMTransitionLineGraph(subPlot=None):
     return allTS, counters
 
 
-def plotSingleProcessMemChart(tsMem, tsFile, tsOOM, counterMem, counterFile, counterOOM, process):
+def plotSingleProcessMemChart(tsMem, tsFile, tsOOM, tsGPU, tsUM, counterMem, counterFile, counterOOM, counterGPU, counterUM, process):
     labels, x, ys, yOOM = plotStatOneApp(tsMem, tsFile, tsOOM, counterMem, counterFile, counterOOM, process)
-    ax1 = plt.gcf().add_subplot()
+    if (len(tsGPU) != 0):
+        ax1 = plt.gcf().add_subplot(3,1,1)
+        plt.title(""+process, y=-0.01)
+    else:
+        ax1 = plt.gcf().add_subplot()
+        plt.title(""+process)
     ax1.stackplot(x, ys, labels=labels,picker=True, pickradius=0)
     plt.gcf().legend(loc='upper right', bbox_to_anchor=(1.0, 1.0), fontsize=8)
     ax2 = ax1.twinx()
     ax2.plot(x, yOOM, color="green")
     ax2.invert_yaxis()
     ax2.set_ylim(bottom=1500)
-    ax1.set_ylabel('MB')
+    ax1.set_ylabel('Anon+Swap+File (MB)')
     ax1.set_xlabel("Time (s)")
     ax2.set_ylabel('OOM')
-    plt.title(""+process)
+    if (len(tsGPU) != 0):
+        xGPU, yGPU = plotGpuUmOneApp(tsGPU, counterGPU, process)
+        ax3 = plt.gcf().add_subplot(3,1,2)
+        ax3.stackplot(xGPU, yGPU, color='lightseagreen')
+        ax3.set_ylabel('GPU (MB)')
+        ax3.set_ylim([0, None])
+
+        xUM, yUM = plotGpuUmOneApp(tsUM, counterUM, process)
+        ax4 = plt.gcf().add_subplot(3,1,3)
+        ax4.stackplot(xUM, yUM, color='salmon')
+        ax4.set_ylabel('UM (MB)')
+        ax4.set_ylim([0, None])
 
 
 def plotTotalMemSelectedProcess(tsMem, tsFile, counterMem, counterFile, memX, subPlot=None):
@@ -542,6 +564,23 @@ def plotCustomMarkers():
         return fig
     else:
         return None
+
+
+def plotGpuUmOneApp(allTS, counters, process):
+    x = list(sorted(allTS))
+    y = []
+
+    if process not in counters.keys():
+        y = [0] * len(allTS)
+        return x,y
+
+    for ts in allTS:
+        if ts in counters[process]:
+            lastVal = float(counters[process][ts])
+            y.append(lastVal)
+        else:
+            y.append(lastVal)
+    return x, y
 
 
 def plotStatOneApp(tsMem, tsFile, tsOOM, counterMem, countersFile, oomCounters, process):
@@ -810,7 +849,7 @@ def buttonPress(event):
             plt.figure("Picked App View")
             plt.clf()
 
-        plotSingleProcessMemChart(memTS, fileTS, oomTS, memCounters, fileCounters, oomCounters, pickedStrings[0])
+        plotSingleProcessMemChart(memTS, fileTS, oomTS, gpuX, umX, memCounters, fileCounters, oomCounters, gpuCounters, umCounters, pickedStrings[0])
         plt.draw()
         pass
     else:
@@ -897,7 +936,7 @@ memReclaimX, memReclaimYs, memReclaimFig = getMemReclaimSeries()
 
 
 # three graphs
-fig, axs = plt.subplots(3, num='Device Wide View')
+fig, axs = plt.subplots(3, num='Device Wide View', sharex=True)
 
 
 plt.title('File, RSS+Swap and OOM')
