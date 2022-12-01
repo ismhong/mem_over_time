@@ -41,27 +41,20 @@ if os.path.exists(skip_process_filename):
 if threshold_filter != 0:
     print("Query rss.anon+swap usage")
     usage = TraceSource._tp.query("""
-        SELECT MIN(anon.value + swap.value)/1e3 AS min_anon_swap_kb, MAX(anon.value + swap.value)/1e3 AS max_anon_swap_kb, anon.p_name AS p_name
-        FROM
-          (
-            SELECT ts, value, upid, p.name AS p_name
-            FROM counter_values cv
-            INNER JOIN process_counter_track pct
-              ON cv.track_id = pct.id
-            INNER JOIN process p
-              USING(upid)
-            WHERE pct.name = 'mem.rss.anon'
-              AND p.name NOT IN ({})
-          ) anon
-        INNER JOIN
-          (
-            SELECT ts, value, upid
-            FROM counter_values cv
-            INNER JOIN process_counter_track pct
-              ON cv.track_id = pct.id
-            WHERE pct.name = 'mem.swap'
-          ) swap
-        ON anon.ts = swap.ts AND anon.upid = swap.upid
+        SELECT MAX((anon+swap)/1e3) as max_anon_swap_kb, p.name AS p_name
+        FROM 
+        (
+          SELECT cv.id, cv.ts, cv.track_id, cv.value AS anon, pct.name, pct.upid,
+                 LEAD(cv.value, 1, 0) OVER (PARTITION BY ts,upid) AS swap
+          FROM counter_values cv
+          INNER JOIN process_counter_track pct
+            ON cv.track_id = pct.id
+          WHERE name IN ('mem.rss.anon','mem.swap')
+          ORDER BY cv.id
+        )
+        INNER JOIN process p
+          USING(upid)
+        WHERE swap != 0
         GROUP BY p_name
     """.format(skip_process))
     for process in usage:
@@ -685,7 +678,7 @@ def plotGpuUmMem(type):
     endTS = 0
     for row in qf_endTs:
         endTS=(int(row.ts)-baseTs)/HardCodedVals._oneSecondInTraceTime
-    q_id_name = TraceSource._tp.query('select pct.id as id, p.pid as pid, p.name as process from process_counter_track pct inner join process p using(upid) where pct.name = "mem.{}"'.format(type))
+    q_id_name = TraceSource._tp.query('select pct.id as id, p.pid as pid, p.name as process from process_counter_track pct inner join process p using(upid) where pct.name = "mem.{}" and process not in ({})'.format(type, skip_process))
     gpuProcs = list()
     for row in q_id_name:
         gpuProcs.append({"process": row.process, "pid": row.pid, "track_id": row.id})
@@ -888,7 +881,7 @@ def buttonPress(event):
         sorter = list(collectedValues.keys())
         sorter.sort(key= lambda process : collectedValues[process]["total"],reverse=False)
         for process in sorter:
-            print(str(round(collectedValues[process]["total"]/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"\t"+str(round(collectedValues[process]["rssAnon"]/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"\t"+str(round(collectedValues[process]["rssFile"]/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"\t"+str(round(collectedValues[process]["gfx"],2))+"\t"+str(round(collectedValues[process]["gpu"],2))+"\t"+str(round(collectedValues[process]["um"],2))+"\t"+str(round(collectedValues[process]["oom"]))+"\t"+process)
+            print(str(round(collectedValues[process]["total"]/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"\t"+str(round(collectedValues[process]["rssAnon"]/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"\t"+str(round(collectedValues[process]["rssFile"]/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"\t"+str(round(collectedValues[process]["gfx"],2))+"\t"+str(round(collectedValues[process]["gpu"],2))+"\t"+str(round(collectedValues[process]["um"],2))+"\t"+str(round(collectedValues[process]["oom"]))+"\t"+process[:60])
         print(""+str(
             round(
                 sum(
