@@ -255,6 +255,7 @@ def getSeriesForStat(statName):
     # Fill counters with counters[process][timestamp]=stat value
     # Fill allTS with any time stamp seen as we need to populate y=f(x) for every x value of every process to graph it
     counters = dict()
+    zeroed = dict()
     allTs = set()
     print("Process SeriesForStat: " + statName, ", ts_filter: ", ts_filter)
     with alive_bar(len(q_upidRSS)) as bar:
@@ -268,7 +269,7 @@ def getSeriesForStat(statName):
             for counterRow in q_counterResult:
                 if not row.name in counters:
                     counters[row.name] = {}
-    
+
                 # cur_ts = int(counterRow.ts/HardCodedVals._oneSecondInTraceTime)
                 cur_ts = int(counterRow.ts/ts_filter)
                 if prev_ts == cur_ts:
@@ -277,7 +278,7 @@ def getSeriesForStat(statName):
                     del counters[row.name][str(int(prev_ts_ns)-baseTs)]
                 prev_ts = cur_ts
                 prev_ts_ns = counterRow.ts
-    
+
                 counters[row.name][str(int(counterRow.ts)-baseTs)] = int(counterRow.value)
                 allTs.add(int(counterRow.ts-100)-baseTs)
                 allTs.add(int(counterRow.ts)-baseTs)
@@ -293,6 +294,7 @@ def getSeriesForStat(statName):
                 if not endRow.name in counters:
                     counters[row.name] = {}
                 counters[row.name][str(int(endRow.end_ts)-baseTs)] = 0
+                zeroed[row.name] = 1
             # Heuristic to cope with missing data, this is not complete and should check when the last oom event happened as we should pad to the last memory stat and to the last oom_adj respectively (or devices should fix their kernel counters...)
             if missingProcEndAndStart:
                 q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss\" and upid is {}) order by ts desc limit 1".format(row.uniq_pid))
@@ -302,6 +304,7 @@ def getSeriesForStat(statName):
                     if not row.name in counters:
                         counters[row.name] = {}
                     counters[row.name][str(int(lastTSRow.ts+100)-baseTs)] = 0
+                    zeroed[row.name] = 1
                     allTs.add(int(lastTSRow.ts+100)-baseTs)
             if None in counters:
                 exit(1)
@@ -323,7 +326,6 @@ def getSeriesForStat(statName):
             bar()
             y = []
             value = 0
-            labels.append(str(process))
             for ts in sorted(allTs):
                 if str(ts) in counters[process]:
                     filler[process] = counters[process][str(ts)]
@@ -334,8 +336,13 @@ def getSeriesForStat(statName):
                     floatVal = floatVal
                 y.append(floatVal)
                 counters[process][str(ts)] = floatVal
-            ys.append(y)
-    return labels, x, ys, sorted(allTs), counters
+            if process in zeroed:
+                ys.append(y)
+                labels.append(str(process))
+            else:
+                ys.insert(0, y)
+                labels.insert(0, str(process))
+    return labels, x, ys, sorted(allTs), counters, zeroed
 
 def plotOOMTransitionLineGraph(subPlot=None):
     labels, x, ys, allTS, counters = getOOMAdjSeries()
@@ -436,7 +443,7 @@ def getColorsForLabel(labels):
 
 
 def plotStatStacked(statName, subPlot=None):
-    labels, x, ys, allTS, counters = getSeriesForStat(statName)
+    labels, x, ys, allTS, counters, zeroed = getSeriesForStat(statName)
     # Convert bytes to MBs for chart data
     plotted = None
     mbYs = []
@@ -456,7 +463,7 @@ def plotStatStacked(statName, subPlot=None):
         ax.get_yaxis().get_major_formatter().set_scientific(False)
     return allTS, counters
 
-def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB):
+def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB, zeroed=None):
     countersAnon = statMapA
     countersSwap = statMapB
     ys = []
@@ -498,7 +505,6 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB):
     for process in ordered:
         y = []
         value = 0
-        labels.append(str(process))
         for ts in combinedTS:
             if str(ts) in combinedCounters[process]:
                 filler[process] = combinedCounters[process][str(ts)]
@@ -509,7 +515,12 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB):
                 floatVal = floatVal
             y.append(floatVal/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB)
             combinedCounters[process][str(ts)] = floatVal
-        ys.append(y)
+        if process in zeroed:
+            labels.append(str(process))
+            ys.append(y)
+        else:
+            labels.insert(0, str(process))
+            ys.insert(0, y)
 
     # Make x axis in seconds not trace time
     x = []
@@ -518,9 +529,10 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB):
     return labels, x, ys, combinedTS, combinedCounters
 
 def getRSSPlusSwapTraceData():
-    labelsAnon, x, ysAnon, allTsAnon, countersAnon = getSeriesForStat("mem.rss.anon")
-    labelsSwap, xSwap, ysSwap, allTsSwap, countersSwap = getSeriesForStat("mem.swap")
-    return getAllMemCombinedSeries(allTsAnon, allTsSwap, countersAnon, countersSwap)
+    labelsAnon, x, ysAnon, allTsAnon, countersAnon, zeroedAnon = getSeriesForStat("mem.rss.anon")
+    labelsSwap, xSwap, ysSwap, allTsSwap, countersSwap, zeroedSwap = getSeriesForStat("mem.swap")
+    zeroedAnonSwap = zeroedAnon | zeroedSwap
+    return getAllMemCombinedSeries(allTsAnon, allTsSwap, countersAnon, countersSwap, zeroedAnonSwap)
 
 
 # We plot any event marker made by a process called adb_marker, this can be used to insert useful placeholders in the trace e.g. Start of CUJ 1, end of CUJ 1
@@ -686,6 +698,7 @@ def plotGpuUmMem(type):
         return None, list(), dict()
     print("Number of process for {}: ".format(type), len(gpuProcs))
     counters = {}
+    zeroed = {}
     allTS = set()
     for proc in gpuProcs:
         # print(proc["process"])
@@ -710,6 +723,7 @@ def plotGpuUmMem(type):
             if not endRow.name in counters:
                 counters[procName] = {}
             counters[procName][((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime] = 0
+            zeroed[procName] = 1
     allTS.add(endTS)
     x = list(sorted(allTS))
     ys = []
@@ -717,7 +731,6 @@ def plotGpuUmMem(type):
     for key, proc in counters.items():
         y = []
         # print(key)
-        labelss.append(str(key))
         lastVal = 0.0
         for ts in x:
             if ts in proc:
@@ -726,7 +739,12 @@ def plotGpuUmMem(type):
             else:
                 y.append(lastVal)
                 proc[ts] = lastVal
-        ys.append(y)
+        if key in zeroed:
+           ys.append(y)
+           labelss.append(str(key))
+        else:
+           ys.insert(0, y)
+           labelss.insert(0, str(key))
     fig = plt.figure("Graphics for {}".format(type))
     # print(x)
     # print(ys)
