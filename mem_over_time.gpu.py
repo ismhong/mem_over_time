@@ -322,6 +322,7 @@ def getSeriesForStat(statName):
     # Create y data arrays and labels, fill out missing values for every time stamp e.g. x,y data padding
     labels = []
     with alive_bar(len(ordered)) as bar:
+        numZeroed = 0
         for process in ordered:
             bar()
             y = []
@@ -337,11 +338,12 @@ def getSeriesForStat(statName):
                 y.append(floatVal)
                 counters[process][str(ts)] = floatVal
             if process in zeroed:
-                ys.append(y)
-                labels.append(str(process))
+                pos = len(ys)
+                numZeroed += 1
             else:
-                ys.insert(0, y)
-                labels.insert(0, str(process))
+                pos = bisect_left(ys, y, hi=len(ys) - numZeroed, key=lambda y: -1 * y)
+            ys.insert(pos, y)
+            labels.insert(pos, str(process))
     return labels, x, ys, sorted(allTs), counters, zeroed
 
 def plotOOMTransitionLineGraph(subPlot=None):
@@ -502,6 +504,7 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB, zeroed=Non
     ordered = list(combinedCounters.keys())
     ordered.sort(key= lambda process:max(map(lambda ts : int(combinedCounters[process][ts]),combinedCounters[process].keys())),reverse=True)
 
+    numZeroed = 0
     for process in ordered:
         y = []
         value = 0
@@ -516,11 +519,12 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB, zeroed=Non
             y.append(floatVal/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB)
             combinedCounters[process][str(ts)] = floatVal
         if process in zeroed:
-            labels.append(str(process))
-            ys.append(y)
+            pos = len(ys)
+            numZeroed += 1
         else:
-            labels.insert(0, str(process))
-            ys.insert(0, y)
+            pos = bisect_left(ys, y, hi=len(ys) - numZeroed, key=lambda y: -1 * y)
+        labels.insert(pos, str(process))
+        ys.insert(pos, y)
 
     # Make x axis in seconds not trace time
     x = []
@@ -531,8 +535,8 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB, zeroed=Non
 def getRSSPlusSwapTraceData():
     labelsAnon, x, ysAnon, allTsAnon, countersAnon, zeroedAnon = getSeriesForStat("mem.rss.anon")
     labelsSwap, xSwap, ysSwap, allTsSwap, countersSwap, zeroedSwap = getSeriesForStat("mem.swap")
-    zeroedAnonSwap = zeroedAnon | zeroedSwap
-    return getAllMemCombinedSeries(allTsAnon, allTsSwap, countersAnon, countersSwap, zeroedAnonSwap)
+    zeroedAnon.update(zeroedSwap)
+    return getAllMemCombinedSeries(allTsAnon, allTsSwap, countersAnon, countersSwap, zeroedAnon)
 
 
 # We plot any event marker made by a process called adb_marker, this can be used to insert useful placeholders in the trace e.g. Start of CUJ 1, end of CUJ 1
@@ -700,51 +704,61 @@ def plotGpuUmMem(type):
     counters = {}
     zeroed = {}
     allTS = set()
-    for proc in gpuProcs:
-        # print(proc["process"])
-        # print(proc["track_id"])
-        # q_name = TraceSource._tp.query("select name from process where upid = "+str(proc["process"]))
-        procName = proc["process"]
-        # for row in q_name:
-            # procName = row.name
-        # print(procName)
-        if procName not in counters:
-            counters[procName] = {}
-        q_counter = TraceSource._tp.query("select ts, value from counter where track_id = "+str(proc["track_id"])+" order by ts asc")
-        for row in q_counter:
-            ts = (int(row.ts)-baseTs)/HardCodedVals._oneSecondInTraceTime
-            allTS.add(ts)
-            counters[procName][ts] = row.value/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB
-        q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name=\"{}\"".format(procName))
-        for endRow in q_endTime:
-            if not endRow.name:
-                continue
-            allTS.add(((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime)
-            if not endRow.name in counters:
+    print("Process data for: {}".format(type))
+    with alive_bar(len(gpuProcs)) as bar:
+        for proc in gpuProcs:
+            bar()
+            # print(proc["process"])
+            # print(proc["track_id"])
+            # q_name = TraceSource._tp.query("select name from process where upid = "+str(proc["process"]))
+            procName = proc["process"]
+            # for row in q_name:
+                # procName = row.name
+            # print(procName)
+            if procName not in counters:
                 counters[procName] = {}
-            counters[procName][((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime] = 0
-            zeroed[procName] = 1
+            q_counter = TraceSource._tp.query("select ts, value from counter where track_id = "+str(proc["track_id"])+" order by ts asc")
+            for row in q_counter:
+                ts = (int(row.ts)-baseTs)/HardCodedVals._oneSecondInTraceTime
+                allTS.add(ts)
+                counters[procName][ts] = row.value/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB
+            q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name=\"{}\"".format(procName))
+            for endRow in q_endTime:
+                if not endRow.name:
+                    continue
+                allTS.add(((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime)
+                if not endRow.name in counters:
+                    counters[procName] = {}
+                counters[procName][((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime] = 0
+                zeroed[procName] = 1
     allTS.add(endTS)
     x = list(sorted(allTS))
     ys = []
     labelss = []
-    for key, proc in counters.items():
-        y = []
-        # print(key)
-        lastVal = 0.0
-        for ts in x:
-            if ts in proc:
-                lastVal = float(proc[ts])
-                y.append(lastVal)
+    numZeroed = 0
+    print("Add missing data for: {}".format(type))
+    with alive_bar(len(counters)) as bar:
+        for key, proc in counters.items():
+            bar()
+            y = []
+            # print(key)
+            lastVal = 0.0
+            for ts in x:
+                if ts in proc:
+                    lastVal = float(proc[ts])
+                    y.append(lastVal)
+                    if lastVal == 0:
+                        zeroed[key] = 1
+                else:
+                    y.append(lastVal)
+                    proc[ts] = lastVal
+            if key in zeroed:
+                pos = len(ys)
+                numZeroed += 1
             else:
-                y.append(lastVal)
-                proc[ts] = lastVal
-        if key in zeroed:
-           ys.append(y)
-           labelss.append(str(key))
-        else:
-           ys.insert(0, y)
-           labelss.insert(0, str(key))
+                pos = bisect_left(ys, y, hi=len(ys) - numZeroed, key=lambda y: -1 * y)
+            ys.insert(pos, y)
+            labelss.insert(pos, str(key))
     fig = plt.figure("Graphics for {}".format(type))
     # print(x)
     # print(ys)
