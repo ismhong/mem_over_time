@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import sys
 from alive_progress import alive_bar
 import os
+import gc
 
 ts_filter = int(float(os.getenv("TS_FILTER", default=1e9)))
 threshold_filter = int(float(os.getenv("THRESHOLD_KB_FILTER", default=0)))
@@ -35,7 +36,7 @@ if os.path.exists(skip_process_filename):
         if (type(p) != str):
             continue
         if (len(skip_process) != 0):
-            skip_process += ', '
+            skip_process += ','
         skip_process = skip_process + '"' + p.replace("\n", "") + '"'
 
 if threshold_filter != 0:
@@ -61,8 +62,9 @@ if threshold_filter != 0:
         if process.max_anon_swap_kb < threshold_filter and type(process.p_name) == str:
             # print("Skip ", process.p_name, " due to threshold ", threshold_filter, " > ", process.max_anon_swap_kb)
             if (len(skip_process) != 0):
-                skip_process += ', '
+                skip_process += ','
             skip_process = skip_process + '"' + process.p_name + '"'
+    del usage
 
 print("Filter out following process: ", skip_process)
 
@@ -182,7 +184,7 @@ def getOOMAdjSeries():
             bar()
             if skipProc(row.name):
                 continue
-    
+
             # if we don't have process end data first find the last memory value entry and oom entry for this uniq_pid, we only need these variables if missingProcEndAndStart is true
             lastRSsTs = 0
             lastOomAdjTs = 0
@@ -206,14 +208,14 @@ def getOOMAdjSeries():
                         lastEventTime = lastOomAdjTs
                     counters[row.name][str(int(lastEventTime+100)-baseTs)] = 1500
                     allTs.add(int(lastEventTime+100)-baseTs)
-    
-            # Find process end time - this is where we don't use the heuristic because we have process end data, we make process end = oom 1500 category (aka dead)
-            q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name=\"{}\"".format(row.name))
-            for endRow in q_endTime:
-                allTs.add(int(endRow.end_ts)-baseTs)
-                if not endRow.name in counters:
-                    counters[row.name] = {}
-                counters[row.name][str(int(endRow.end_ts)-baseTs)] = 1500
+
+        # Find process end time - this is where we don't use the heuristic because we have process end data, we make process end = oom 1500 category (aka dead)
+        q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name not in ({})".format(skip_process))
+        for endRow in q_endTime:
+            if not endRow.name in counters:
+                continue
+            allTs.add(int(endRow.end_ts)-baseTs)
+            counters[row.name][str(int(endRow.end_ts)-baseTs)] = 1500
     # Create matplot data
     x = []
     ys = []
@@ -233,19 +235,24 @@ def getOOMAdjSeries():
 
     # create y data arrays and labels
 
-    labels = []
-    for process in ordered:
-        y = []
-        value = 1500 # special val
-        labels.append(str(process))
-        for ts in sorted(slopedTSViz):
-            if str(ts) in counters[process]:
-                filler[process] = counters[process][str(ts)]
-            if process in filler:
-                value = filler[process]
-            y.append(value)
-            counters[process][str(ts)] = value
-        ys.append(y)
+    print("Create OOMAdjSeries")
+    with alive_bar(len(ordered)) as bar:
+        labels = []
+        for process in ordered:
+            bar()
+            y = []
+            value = 1500 # special val
+            labels.append(str(process))
+            for ts in sorted(slopedTSViz):
+                if str(ts) in counters[process]:
+                    filler[process] = counters[process][str(ts)]
+                if process in filler:
+                    value = filler[process]
+                y.append(value)
+                counters[process][str(ts)] = value
+            ys.append(y)
+    del filler, q_upidOOMTracks, q_oomEventResults, q_endTime
+    gc.collect()
     return labels, x, ys, sorted(slopedTSViz), counters
 
 
@@ -283,18 +290,6 @@ def getSeriesForStat(statName):
                 allTs.add(int(counterRow.ts-100)-baseTs)
                 allTs.add(int(counterRow.ts)-baseTs)
                 # print("Add ", row.name, ", x: ", (int(counterRow.ts)-baseTs)/ts_filter, ", y: ", int(counterRow.value))
-            # Find process end time and create a zero value event for it e.g. process is gone and now takes no memory (assumes stats are zero value based)
-            q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name=\"{}\"".format(row.name))
-            for endRow in q_endTime:
-                if not endRow.name:
-                    continue
-                if len(sys.argv)>2 and row.name not in sys.argv:
-                    continue
-                allTs.add(int(endRow.end_ts)-baseTs)
-                if not endRow.name in counters:
-                    counters[row.name] = {}
-                counters[row.name][str(int(endRow.end_ts)-baseTs)] = 0
-                zeroed[row.name] = 1
             # Heuristic to cope with missing data, this is not complete and should check when the last oom event happened as we should pad to the last memory stat and to the last oom_adj respectively (or devices should fix their kernel counters...)
             if missingProcEndAndStart:
                 q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss\" and upid is {}) order by ts desc limit 1".format(row.uniq_pid))
@@ -308,6 +303,20 @@ def getSeriesForStat(statName):
                     allTs.add(int(lastTSRow.ts+100)-baseTs)
             if None in counters:
                 exit(1)
+
+        # Find process end time and create a zero value event for it e.g. process is gone and now takes no memory (assumes stats are zero value based)
+        q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name not in ({})".format(skip_process))
+        for endRow in q_endTime:
+            if not endRow.name:
+                continue
+            if len(sys.argv)>2 and endRow.name not in sys.argv:
+                continue
+            if not endRow.name in counters:
+                # counters[endRow.name] = {}
+                continue
+            allTs.add(int(endRow.end_ts)-baseTs)
+            counters[endRow.name][str(int(endRow.end_ts)-baseTs)] = 0
+            zeroed[endRow.name] = 1
     # create x, y data
     x = []
     ys = []
@@ -344,6 +353,8 @@ def getSeriesForStat(statName):
                 pos = bisect_left(ys, y, hi=len(ys) - numZeroed, key=lambda y: -1 * y)
             ys.insert(pos, y)
             labels.insert(pos, str(process))
+    del filler, q_upidRSS, q_counterResult, q_endTime
+    gc.collect()
     return labels, x, ys, sorted(allTs), counters, zeroed
 
 def plotOOMTransitionLineGraph(subPlot=None):
@@ -504,32 +515,37 @@ def getAllMemCombinedSeries(tsSeriesA, tsSeriesB, statMapA, statMapB, zeroed=Non
     ordered = list(combinedCounters.keys())
     ordered.sort(key= lambda process:max(map(lambda ts : int(combinedCounters[process][ts]),combinedCounters[process].keys())),reverse=True)
 
-    numZeroed = 0
-    for process in ordered:
-        y = []
-        value = 0
-        for ts in combinedTS:
-            if str(ts) in combinedCounters[process]:
-                filler[process] = combinedCounters[process][str(ts)]
-            if process in filler:
-                value = filler[process]
-            floatVal = float(value)
-            if (floatVal > 0):
-                floatVal = floatVal
-            y.append(floatVal/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB)
-            combinedCounters[process][str(ts)] = floatVal
-        if process in zeroed:
-            pos = len(ys)
-            numZeroed += 1
-        else:
-            pos = bisect_left(ys, y, hi=len(ys) - numZeroed, key=lambda y: -1 * y)
-        labels.insert(pos, str(process))
-        ys.insert(pos, y)
+    print("Combine anon and swap series")
+    with alive_bar(len(ordered)) as bar:
+        numZeroed = 0
+        for process in ordered:
+            bar()
+            y = []
+            value = 0
+            for ts in combinedTS:
+                if str(ts) in combinedCounters[process]:
+                    filler[process] = combinedCounters[process][str(ts)]
+                if process in filler:
+                    value = filler[process]
+                floatVal = float(value)
+                if (floatVal > 0):
+                    floatVal = floatVal
+                y.append(floatVal/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB)
+                combinedCounters[process][str(ts)] = floatVal
+            if process in zeroed:
+                pos = len(ys)
+                numZeroed += 1
+            else:
+                pos = bisect_left(ys, y, hi=len(ys) - numZeroed, key=lambda y: -1 * y)
+            labels.insert(pos, str(process))
+            ys.insert(pos, y)
 
     # Make x axis in seconds not trace time
     x = []
     for ts in combinedTS:
         x.append(float(ts)/HardCodedVals._oneSecondInTraceTime)
+    del(filler)
+    gc.collect()
     return labels, x, ys, combinedTS, combinedCounters
 
 def getRSSPlusSwapTraceData():
@@ -700,7 +716,7 @@ def plotGpuUmMem(type):
         gpuProcs.append({"process": row.process, "pid": row.pid, "track_id": row.id})
     if (len(gpuProcs) < 1):
         return None, list(), dict()
-    print("Number of process for {}: ".format(type), len(gpuProcs))
+    # print("Number of process for {}: ".format(type), len(gpuProcs))
     counters = {}
     zeroed = {}
     allTS = set()
@@ -722,15 +738,16 @@ def plotGpuUmMem(type):
                 ts = (int(row.ts)-baseTs)/HardCodedVals._oneSecondInTraceTime
                 allTS.add(ts)
                 counters[procName][ts] = row.value/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB
-            q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name=\"{}\"".format(procName))
-            for endRow in q_endTime:
-                if not endRow.name:
-                    continue
-                allTS.add(((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime)
-                if not endRow.name in counters:
-                    counters[procName] = {}
-                counters[procName][((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime] = 0
-                zeroed[procName] = 1
+
+        q_endTime = TraceSource._tp.query("select name, end_ts from process where end_ts > 0 and name not in ({})".format(skip_process))
+        for endRow in q_endTime:
+            if not endRow.name:
+                continue
+            if not endRow.name in counters:
+                continue
+            allTS.add(((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime)
+            counters[endRow.name][((int(endRow.end_ts)-baseTs))/HardCodedVals._oneSecondInTraceTime] = 0
+            zeroed[endRow.name] = 1
     allTS.add(endTS)
     x = list(sorted(allTS))
     ys = []
@@ -764,6 +781,8 @@ def plotGpuUmMem(type):
     # print(ys)
     # print(labelss)
     plot = plt.stackplot(x,ys, labels=labelss, picker=True, pickradius=0)
+    del q_id_name, q_counter, q_endTime
+    gc.collect()
     return fig, x, counters
 
 
