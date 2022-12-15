@@ -55,7 +55,6 @@ if threshold_filter != 0:
         )
         INNER JOIN process p
           USING(upid)
-        WHERE swap != 0
         GROUP BY p_name
     """.format(skip_process))
     for process in usage:
