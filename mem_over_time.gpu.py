@@ -279,14 +279,16 @@ def getSeriesForStat(statName):
                 # cur_ts = int(counterRow.ts/HardCodedVals._oneSecondInTraceTime)
                 cur_ts = int(counterRow.ts/ts_filter)
                 if prev_ts == cur_ts:
-                    allTs.remove(int(prev_ts_ns-100)-baseTs);
+                    if missingProcEndAndStart:
+                        allTs.remove(int(prev_ts_ns-100)-baseTs);
+                        del counters[row.name][str(int(prev_ts_ns)-baseTs)]
                     allTs.remove(int(prev_ts_ns)-baseTs);
-                    del counters[row.name][str(int(prev_ts_ns)-baseTs)]
                 prev_ts = cur_ts
                 prev_ts_ns = counterRow.ts
 
                 counters[row.name][str(int(counterRow.ts)-baseTs)] = int(counterRow.value)
-                allTs.add(int(counterRow.ts-100)-baseTs)
+                if missingProcEndAndStart:
+                    allTs.add(int(counterRow.ts-100)-baseTs)
                 allTs.add(int(counterRow.ts)-baseTs)
                 # print("Add ", row.name, ", x: ", (int(counterRow.ts)-baseTs)/ts_filter, ", y: ", int(counterRow.value))
             # Heuristic to cope with missing data, this is not complete and should check when the last oom event happened as we should pad to the last memory stat and to the last oom_adj respectively (or devices should fix their kernel counters...)
@@ -983,9 +985,9 @@ fig, axs = plt.subplots(3, num='Device Wide View', sharex=True)
 
 
 plt.title('File, RSS+Swap and OOM')
-fileTS, fileCounters = plotStatStacked("mem.rss.file", axs[0])
 memTS, memCounters = plotMemRssAnonAndSwap(axs[1])
 oomTS, oomCounters = plotOOMTransitionLineGraph(axs[2])
+fileTS, fileCounters = plotStatStacked("mem.rss.file", axs[0])
 print("file: ", len(fileTS), "/", len(fileCounters))
 print("mem: ", len(memTS), "/", len(memCounters))
 print("oom: ", len(oomTS), "/", len(oomCounters))
