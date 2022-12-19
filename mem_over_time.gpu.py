@@ -6,9 +6,11 @@ import sys
 from alive_progress import alive_bar
 import os
 import gc
+import re
 
 ts_filter = int(float(os.getenv("TS_FILTER", default=1e9)))
 threshold_filter = int(float(os.getenv("THRESHOLD_KB_FILTER", default=0)))
+remove_renderer_id = re.compile(r"--renderer-client-id=[0-9]*")
 
 # An example of drawing memory stats from perfetto traces
 # Proof of concept/exploratory
@@ -184,6 +186,7 @@ def getOOMAdjSeries():
             if skipProc(row.name):
                 continue
 
+            pname = remove_renderer_id.sub("", row.name)
             # if we don't have process end data first find the last memory value entry and oom entry for this uniq_pid, we only need these variables if missingProcEndAndStart is true
             lastRSsTs = 0
             lastOomAdjTs = 0
@@ -196,16 +199,16 @@ def getOOMAdjSeries():
                     lastOomAdjTs = lastOOMRow.ts
             q_oomEventResults = TraceSource._tp.query("select value, ts from counter_values where track_id={} AND ts > 0 order by ts asc".format(row.track_id))
             for oomEventRow in q_oomEventResults:
-                if not row.name in counters:
-                    counters[row.name] = {}
-                counters[row.name][str(int(oomEventRow.ts)-baseTs)] = int(oomEventRow.value)
+                if not pname in counters:
+                    counters[pname] = {}
+                counters[pname][str(int(oomEventRow.ts)-baseTs)] = int(oomEventRow.value)
                 allTs.add(int(oomEventRow.ts)-baseTs)
                 # Here is the heuristic to fix missing process end data
                 if missingProcEndAndStart and int(oomEventRow.ts) == int(lastOomAdjTs):
                     lastEventTime = lastRSsTs
                     if lastRSsTs < lastOomAdjTs:
                         lastEventTime = lastOomAdjTs
-                    counters[row.name][str(int(lastEventTime+100)-baseTs)] = 1500
+                    counters[pname][str(int(lastEventTime+100)-baseTs)] = 1500
                     allTs.add(int(lastEventTime+100)-baseTs)
 
         # Find process end time - this is where we don't use the heuristic because we have process end data, we make process end = oom 1500 category (aka dead)
@@ -213,8 +216,9 @@ def getOOMAdjSeries():
         for endRow in q_endTime:
             if not endRow.name in counters:
                 continue
+            pname = remove_renderer_id.sub("", row.name)
             allTs.add(int(endRow.end_ts)-baseTs)
-            counters[row.name][str(int(endRow.end_ts)-baseTs)] = 1500
+            counters[pname][str(int(endRow.end_ts)-baseTs)] = 1500
     # Create matplot data
     x = []
     ys = []
@@ -267,40 +271,41 @@ def getSeriesForStat(statName):
     with alive_bar(len(q_upidRSS)) as bar:
         for row in q_upidRSS:
             bar()
-            if skipProc(row.name):
+            pname = remove_renderer_id.sub("", row.name)
+            if skipProc(pname):
                 continue
             q_counterResult = TraceSource._tp.query("select value, ts from counter_values where track_id={} AND ts > 0 order by ts asc".format(row.track_id))
             prev_ts = 0
             prev_ts_ns = 0
             for counterRow in q_counterResult:
-                if not row.name in counters:
-                    counters[row.name] = {}
+                if not pname in counters:
+                    counters[pname] = {}
 
                 # cur_ts = int(counterRow.ts/HardCodedVals._oneSecondInTraceTime)
                 cur_ts = int(counterRow.ts/ts_filter)
                 if prev_ts == cur_ts:
                     if missingProcEndAndStart:
                         allTs.remove(int(prev_ts_ns-100)-baseTs);
-                        del counters[row.name][str(int(prev_ts_ns)-baseTs)]
+                        del counters[pname][str(int(prev_ts_ns)-baseTs)]
                     allTs.remove(int(prev_ts_ns)-baseTs);
                 prev_ts = cur_ts
                 prev_ts_ns = counterRow.ts
 
-                counters[row.name][str(int(counterRow.ts)-baseTs)] = int(counterRow.value)
+                counters[pname][str(int(counterRow.ts)-baseTs)] = int(counterRow.value)
                 if missingProcEndAndStart:
                     allTs.add(int(counterRow.ts-100)-baseTs)
                 allTs.add(int(counterRow.ts)-baseTs)
-                # print("Add ", row.name, ", x: ", (int(counterRow.ts)-baseTs)/ts_filter, ", y: ", int(counterRow.value))
+                # print("Add ", pname, ", x: ", (int(counterRow.ts)-baseTs)/ts_filter, ", y: ", int(counterRow.value))
             # Heuristic to cope with missing data, this is not complete and should check when the last oom event happened as we should pad to the last memory stat and to the last oom_adj respectively (or devices should fix their kernel counters...)
             if missingProcEndAndStart:
                 q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss\" and upid is {}) order by ts desc limit 1".format(row.uniq_pid))
-                # print("Missing process using last memory stat event instead for {}".format(row.name))
+                # print("Missing process using last memory stat event instead for {}".format(pname))
                 for lastTSRow in q_lastTSProcStat:
                     allTs.add(int(lastTSRow.ts)-baseTs)
-                    if not row.name in counters:
-                        counters[row.name] = {}
-                    counters[row.name][str(int(lastTSRow.ts+100)-baseTs)] = 0
-                    zeroed[row.name] = 1
+                    if not pname in counters:
+                        counters[pname] = {}
+                    counters[pname][str(int(lastTSRow.ts+100)-baseTs)] = 0
+                    zeroed[pname] = 1
                     allTs.add(int(lastTSRow.ts+100)-baseTs)
             if None in counters:
                 exit(1)
@@ -310,14 +315,15 @@ def getSeriesForStat(statName):
         for endRow in q_endTime:
             if not endRow.name:
                 continue
+            pname = remove_renderer_id.sub("", endRow.name)
             if len(sys.argv)>2 and endRow.name not in sys.argv:
                 continue
-            if not endRow.name in counters:
+            if not pname in counters:
                 # counters[endRow.name] = {}
                 continue
             allTs.add(int(endRow.end_ts)-baseTs)
-            counters[endRow.name][str(int(endRow.end_ts)-baseTs)] = 0
-            zeroed[endRow.name] = 1
+            counters[pname][str(int(endRow.end_ts)-baseTs)] = 0
+            zeroed[pname] = 1
     # create x, y data
     x = []
     ys = []
@@ -728,7 +734,7 @@ def plotGpuUmMem(type):
             # print(proc["process"])
             # print(proc["track_id"])
             # q_name = TraceSource._tp.query("select name from process where upid = "+str(proc["process"]))
-            procName = proc["process"]
+            procName = remove_renderer_id.sub("", proc["process"])
             # for row in q_name:
                 # procName = row.name
             # print(procName)
