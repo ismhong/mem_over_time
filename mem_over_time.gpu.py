@@ -179,25 +179,36 @@ def getOOMAdjSeries():
     # Fill allTS with any time stamp seen as we need to populate y=f(x) for every x value
     counters = dict()
     allTs = set()
+
+    procs = dict()
+    for row in q_upidOOMTracks:
+        pname = remove_renderer_id.sub("", row.name)
+        if row.name not in procs:
+            procs[pname] = [[str(row.track_id)], [row.uniq_pid]]
+        else:
+            procs[pname][0].append(str(row.track_id))
+            procs[pname][1].append(row.uniq_pid)
+
     print("Process OOMAdjSeries")
-    with alive_bar(len(q_upidOOMTracks)) as bar:
-        for row in q_upidOOMTracks:
+    with alive_bar(len(procs)) as bar:
+        for pname in procs:
             bar()
-            if skipProc(row.name):
+            if skipProc(pname):
                 continue
 
-            pname = remove_renderer_id.sub("", row.name)
             # if we don't have process end data first find the last memory value entry and oom entry for this uniq_pid, we only need these variables if missingProcEndAndStart is true
             lastRSsTs = 0
             lastOomAdjTs = 0
             if missingProcEndAndStart:
-                q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss.file\" and upid is {}) order by ts desc limit 1".format(row.uniq_pid))
-                for lastTSRow in q_lastTSProcStat:
-                    lastRSsTs = lastTSRow.ts
-                q_lastOOMAdj = TraceSource._tp.query("select value, ts from counter_values where track_id={} AND ts > 0 order by ts desc limit 1".format(row.track_id))
-                for lastOOMRow in q_lastOOMAdj:
-                    lastOomAdjTs = lastOOMRow.ts
-            q_oomEventResults = TraceSource._tp.query("select value, ts from counter_values where track_id={} AND ts > 0 order by ts asc".format(row.track_id))
+                for uniq_pid in procs[pname][1]:
+                    q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss.file\" and upid is {}) order by ts desc limit 1".format(uniq_pid))
+                    for lastTSRow in q_lastTSProcStat:
+                        lastRSsTs = lastTSRow.ts
+                    q_lastOOMAdj = TraceSource._tp.query("select value, ts from counter_values where track_id={} AND ts > 0 order by ts desc limit 1".format(row.track_id))
+                    for lastOOMRow in q_lastOOMAdj:
+                        lastOomAdjTs = lastOOMRow.ts
+
+            q_oomEventResults = TraceSource._tp.query("select value, ts from counter_values where track_id in ({}) AND ts > 0 order by ts asc".format(','.join(procs[pname][0])))
             for oomEventRow in q_oomEventResults:
                 if not pname in counters:
                     counters[pname] = {}
@@ -267,14 +278,26 @@ def getSeriesForStat(statName):
     counters = dict()
     zeroed = dict()
     allTs = set()
+
+    procs = dict()
+    for row in q_upidRSS:
+        pname = remove_renderer_id.sub("", row.name)
+        if row.name not in procs:
+            procs[pname] = [[str(row.track_id)], [row.uniq_pid]]
+        else:
+            procs[pname][0].append(str(row.track_id))
+            procs[pname][1].append(row.uniq_pid)
+    # Debug information for merging track_id query by process name
+    # for p in procs:
+        # print(p[:64], "with track_id: ", ','.join(procs[p][0]))
+
     print("Process SeriesForStat: " + statName, ", ts_filter: ", ts_filter)
-    with alive_bar(len(q_upidRSS)) as bar:
-        for row in q_upidRSS:
+    with alive_bar(len(procs)) as bar:
+        for pname in procs:
             bar()
-            pname = remove_renderer_id.sub("", row.name)
             if skipProc(pname):
                 continue
-            q_counterResult = TraceSource._tp.query("select value, ts from counter_values where track_id={} AND ts > 0 order by ts asc".format(row.track_id))
+            q_counterResult = TraceSource._tp.query("select value, ts from counter_values where track_id in ({}) AND ts > 0 order by ts asc".format(','.join(procs[pname][0])))
             prev_ts = 0
             prev_ts_ns = 0
             for counterRow in q_counterResult:
@@ -298,15 +321,16 @@ def getSeriesForStat(statName):
                 # print("Add ", pname, ", x: ", (int(counterRow.ts)-baseTs)/ts_filter, ", y: ", int(counterRow.value))
             # Heuristic to cope with missing data, this is not complete and should check when the last oom event happened as we should pad to the last memory stat and to the last oom_adj respectively (or devices should fix their kernel counters...)
             if missingProcEndAndStart:
-                q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss\" and upid is {}) order by ts desc limit 1".format(row.uniq_pid))
-                # print("Missing process using last memory stat event instead for {}".format(pname))
-                for lastTSRow in q_lastTSProcStat:
-                    allTs.add(int(lastTSRow.ts)-baseTs)
-                    if not pname in counters:
-                        counters[pname] = {}
-                    counters[pname][str(int(lastTSRow.ts+100)-baseTs)] = 0
-                    zeroed[pname] = 1
-                    allTs.add(int(lastTSRow.ts+100)-baseTs)
+                for uniq_pid in procs[pname][1]:
+                    q_lastTSProcStat = TraceSource._tp.query("select ts from counter_values where track_id=(select id from process_counter_track where name is \"mem.rss\" and upid is {}) order by ts desc limit 1".format(uniq_pid))
+                    # print("Missing process using last memory stat event instead for {}".format(pname))
+                    for lastTSRow in q_lastTSProcStat:
+                        allTs.add(int(lastTSRow.ts)-baseTs)
+                        if not pname in counters:
+                            counters[pname] = {}
+                        counters[pname][str(int(lastTSRow.ts+100)-baseTs)] = 0
+                        zeroed[pname] = 1
+                        allTs.add(int(lastTSRow.ts+100)-baseTs)
             if None in counters:
                 exit(1)
 
