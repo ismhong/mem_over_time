@@ -182,7 +182,7 @@ def getOOMAdjSeries():
 
     procs = dict()
     for row in q_upidOOMTracks:
-        pname = remove_renderer_id.sub("", row.name)
+        pname = remove_renderer_id.sub("", str(row.name))
         if row.name not in procs:
             procs[pname] = [[str(row.track_id)], [row.uniq_pid]]
         else:
@@ -227,7 +227,7 @@ def getOOMAdjSeries():
         for endRow in q_endTime:
             if not endRow.name in counters:
                 continue
-            pname = remove_renderer_id.sub("", row.name)
+            pname = remove_renderer_id.sub("", str(endRow.name))
             allTs.add(int(endRow.end_ts)-baseTs)
             counters[pname][str(int(endRow.end_ts)-baseTs)] = 1500
     # Create matplot data
@@ -281,7 +281,9 @@ def getSeriesForStat(statName):
 
     procs = dict()
     for row in q_upidRSS:
-        pname = remove_renderer_id.sub("", row.name)
+        if row.name is None:
+            continue
+        pname = remove_renderer_id.sub("", str(row.name))
         if row.name not in procs:
             procs[pname] = [[str(row.track_id)], [row.uniq_pid]]
         else:
@@ -339,7 +341,7 @@ def getSeriesForStat(statName):
         for endRow in q_endTime:
             if not endRow.name:
                 continue
-            pname = remove_renderer_id.sub("", endRow.name)
+            pname = remove_renderer_id.sub("", str(endRow.name))
             if len(sys.argv)>2 and endRow.name not in sys.argv:
                 continue
             if not pname in counters:
@@ -663,8 +665,10 @@ def plotStatOneApp(tsMem, tsFile, tsOOM, counterMem, countersFile, oomCounters, 
     for ts in xCombined:
         if str(ts) in counterMem[process]:
             fillerMem = float(counterMem[process][str(ts)])
-        if str(ts) in oomCounters[process]:
+        if process in oomCounters and str(ts) in oomCounters[process]:
             fillerOOM = oomCounters[process][str(ts)]
+        else:
+            fillerOOM = 0
         if str(ts) in countersFile[process]:
             fillerFile = float(countersFile[process][str(ts)])
         yRSS.append(fillerMem/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB)
@@ -758,7 +762,7 @@ def plotGpuUmMem(type):
             # print(proc["process"])
             # print(proc["track_id"])
             # q_name = TraceSource._tp.query("select name from process where upid = "+str(proc["process"]))
-            procName = remove_renderer_id.sub("", proc["process"])
+            procName = remove_renderer_id.sub("", str(proc["process"]))
             # for row in q_name:
                 # procName = row.name
             # print(procName)
@@ -912,7 +916,11 @@ def buttonPress(event):
             # Process doesn't use any gfx memory
             processStats = processStats + str(round(0,2))+"MB  "
 
-        processStats = processStats + str(round(oomCounters[process][str(oomClosestEvent)]))+"  "
+        try:
+            processStats = processStats + str(round(oomCounters[process][str(oomClosestEvent)]))+"  "
+        except KeyError:
+            processStats = processStats + str(0)+"  "
+
         processStats = str(round((fileVal+memVal)/HardCodedVals._bytesInKB/HardCodedVals._bytesInKB,2))+"MB  "+ processStats
         processStats = processStats + " " + process
         figureText = figureText + "\n" +processStats
